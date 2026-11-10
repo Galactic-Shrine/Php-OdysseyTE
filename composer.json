@@ -1,0 +1,20 @@
+{
+  "name": "galactic-shrine/odyssey",
+  "description": "Odyssey TE: independent, autoescaping Twig-inspired PHP template engine.",
+  "type": "library",
+  "license": "BSD-3-Clause",
+  "require": {
+    "php": "^8.4"
+  },
+  "autoload": {
+    "psr-4": {
+      "GalacticShrine\\Odyssey\\": ""
+    }
+  },
+  "require-dev": {
+    "phpunit/phpunit": "^13.4"
+  },
+  "scripts": {
+    "test": "@php vendor/bin/phpunit --configuration phpunit.xml"
+  }
+}
