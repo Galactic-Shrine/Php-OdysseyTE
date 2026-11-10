@@ -46,6 +46,21 @@ final class PluginManager
         return $Resolved;
     }
 
+    /** @return list<array{name:string,enabled:bool,filters:list<string>}> */
+    public function Catalog(): array
+    {
+        $Items = [];
+        foreach ($this->Plugins as $Name => $Plugin) {
+            $Items[] = [
+                'name' => $Name,
+                'enabled' => $Plugin['enabled'],
+                'filters' => array_keys($Plugin['filters']),
+            ];
+        }
+        usort($Items, static fn (array $A, array $B): int => strcmp($A['name'], $B['name']));
+        return $Items;
+    }
+
     private function SetEnabled(string $Name, bool $Enabled): void
     {
         if (!isset($this->Plugins[$Name])) { throw new TemplateException('Unknown plugin: ' . $Name); }

@@ -2,6 +2,7 @@
 declare(strict_types=1);
 namespace GalacticShrine\Odyssey\Environment;
 
+use GalacticShrine\Odyssey\Cache\CompilationCacheInterface;
 use GalacticShrine\Odyssey\Compiler\Compiler;
 use GalacticShrine\Odyssey\Compiler\CompiledTemplate;
 use GalacticShrine\Odyssey\Exception\TemplateException;
@@ -10,7 +11,7 @@ use GalacticShrine\Odyssey\Plugin\PluginManager;
 use GalacticShrine\Odyssey\Runtime\Markup;
 use GalacticShrine\Odyssey\Runtime\Renderer;
 
-/** Independent Odyssey TE environment. No Twig, Symfony or Ender required. */
+/** Independent Odyssey environment, without Symfony or Twig. */
 final class Environment
 {
     /** @var array<string,array{hash:string,compiled:CompiledTemplate}> */
@@ -25,6 +26,7 @@ final class Environment
         private readonly int $MaxIncludeDepth = 20,
         private readonly int $MaxLoopIterations = 10000,
         ?PluginManager $Plugins = null,
+        private readonly ?CompilationCacheInterface $CompilationCache = null,
     ) {
         if ($MaxIncludeDepth < 1 || $MaxLoopIterations < 1) {
             throw new \InvalidArgumentException('Template execution limits must be positive.');
@@ -59,30 +61,70 @@ final class Environment
     public function RenderString(string $Source, array $Context = []): string
     {
         $Compiled = (new Compiler())->Compile($Source);
-        $Filters = $this->BuildFilters($Compiled->RequiredPlugins, []);
-        return (new Renderer($this, $this->StrictVariables, $this->MaxLoopIterations))
-            ->Execute($Compiled->Instructions, $Context, $Filters, ['<inline>']);
+        $Runner = new Renderer($this, $this->StrictVariables, $this->MaxLoopIterations);
+        return $this->RenderCompiled($Compiled, $Context, ['<inline>'], [], $Runner);
     }
 
-    /** @internal Called by the renderer for template includes.
+    /** @internal Included templates share the renderer/iteration budget with their caller.
      * @param array<string,mixed> $Context @param list<string> $Stack
      * @param array<string,\Closure> $ParentFilters */
-    public function RenderNested(string $Name, array $Context, array $Stack, array $ParentFilters): string
+    public function RenderNested(string $Name, array $Context, array $Stack, array $ParentFilters, ?Renderer $Runner = null): string
     {
-        if (in_array($Name, $Stack, true)) { throw new TemplateException('Cyclic template include: ' . $Name); }
-        if (count($Stack) >= $this->MaxIncludeDepth) { throw new TemplateException('Include depth limit exceeded.'); }
+        if (in_array($Name, $Stack, true)) { throw new TemplateException('Cyclic template include/extends: ' . $Name); }
+        if (count($Stack) >= $this->MaxIncludeDepth) { throw new TemplateException('Template depth limit exceeded.'); }
+        $Stack[] = $Name;
+        $Runner ??= new Renderer($this, $this->StrictVariables, $this->MaxLoopIterations);
+        return $this->RenderCompiled($this->GetCompiled($Name), $Context, $Stack, $ParentFilters, $Runner);
+    }
+
+    /** @param array<string,mixed> $Context @param list<string> $Stack
+     * @param array<string,\Closure> $ParentFilters */
+    private function RenderCompiled(
+        CompiledTemplate $Compiled, array $Context, array $Stack, array $ParentFilters, Renderer $Runner,
+    ): string {
+        $Layers = [$Compiled];
+        while ($Compiled->Parent !== null) {
+            $Name = $Compiled->Parent;
+            if (in_array($Name, $Stack, true)) { throw new TemplateException('Cyclic template extends/include: ' . $Name); }
+            if (count($Stack) >= $this->MaxIncludeDepth) { throw new TemplateException('Template depth limit exceeded.'); }
+            $Stack[] = $Name;
+            $Compiled = $this->GetCompiled($Name);
+            $Layers[] = $Compiled;
+        }
+        /** @var array<string,list<list<array<string,mixed>>>> $Blocks */
+        $Blocks = [];
+        $RequiredPlugins = [];
+        foreach ($Layers as $Layer) {
+            array_push($RequiredPlugins, ...$Layer->RequiredPlugins);
+            foreach ($Layer->Instructions as $Instruction) {
+                if ($Instruction['op'] === 'block') {
+                    $Blocks[$Instruction['name']][] = $Instruction['body'];
+                }
+            }
+        }
+        $Filters = $this->BuildFilters(array_values(array_unique($RequiredPlugins)), $ParentFilters);
+        return $Runner->Execute($Compiled->Instructions, $Context, $Filters, $Stack, $Blocks);
+    }
+
+    private function GetCompiled(string $Name): CompiledTemplate
+    {
+        // Read source on each render for correct invalidation even when a parent layout changes.
         $Source = $this->Loader->GetSource($Name);
         $Hash = hash('sha256', $Source);
-        if (!isset($this->Compiled[$Name]) || $this->Compiled[$Name]['hash'] !== $Hash) {
-            $this->Compiled[$Name] = ['hash' => $Hash, 'compiled' => (new Compiler())->Compile($Source)];
+        if (($this->Compiled[$Name]['hash'] ?? null) !== $Hash) {
+            $Compiled = $this->CompilationCache?->Get($Name, $Hash) ?? (new Compiler())->Compile($Source);
+            $this->CompilationCache?->Put($Name, $Hash, $Compiled);
+            $this->Compiled[$Name] = ['hash' => $Hash, 'compiled' => $Compiled];
         }
-        $Compiled = $this->Compiled[$Name]['compiled'];
-        $Filters = $this->BuildFilters($Compiled->RequiredPlugins, $ParentFilters);
-        return (new Renderer($this, $this->StrictVariables, $this->MaxLoopIterations))
-            ->Execute($Compiled->Instructions, $Context, $Filters, [...$Stack, $Name]);
+        return $this->Compiled[$Name]['compiled'];
     }
 
     public function ClearCache(): void { $this->Compiled = []; }
+    public function ClearPersistentCache(): void
+    {
+        $this->ClearCache();
+        $this->CompilationCache?->Clear();
+    }
 
     /** @param list<string> $Names @param array<string,\Closure> $Parent
      * @return array<string,\Closure> */

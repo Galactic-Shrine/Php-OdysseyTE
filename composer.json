@@ -8,7 +8,7 @@
   },
   "autoload": {
     "psr-4": {
-      "GalacticShrine\\Odyssey\\": ""
+      "GalacticShrine\\Odyssey\\": "src/"
     }
   },
   "require-dev": {

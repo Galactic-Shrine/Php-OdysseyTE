@@ -6,21 +6,27 @@ use GalacticShrine\Odyssey\Environment\Environment;
 use GalacticShrine\Odyssey\Exception\TemplateException;
 use GalacticShrine\Odyssey\Expression\ExpressionEvaluator;
 
-/** Interpreter for compiled template instructions. HTML is auto-escaped by default. */
+/** Interpreter for safe instructions; does not execute PHP from a template. */
 final class Renderer
 {
     private int $TotalIterations = 0;
-
     public function __construct(
         private readonly Environment $Environment,
         private readonly bool $StrictVariables,
         private readonly int $MaxIterations,
     ) {}
 
-    /** @param list<array<string,mixed>> $Instructions @param array<string,mixed> $Context
-     *  @param array<string,\Closure> $Filters @param list<string> $Stack */
-    public function Execute(array $Instructions, array $Context, array $Filters, array $Stack): string
-    {
+    /**
+     * @param list<array<string,mixed>> $Instructions
+     * @param array<string,mixed> $Context
+     * @param array<string,\Closure> $Filters
+     * @param list<string> $Stack
+     * @param array<string,list<list<array<string,mixed>>>> $BlockChains
+     */
+    public function Execute(
+        array $Instructions, array $Context, array $Filters, array $Stack,
+        array $BlockChains = [], ?string $CurrentBlock = null, int $BlockPosition = 0,
+    ): string {
         $Output = '';
         foreach ($Instructions as $Instruction) {
             switch ($Instruction['op']) {
@@ -32,7 +38,7 @@ final class Renderer
                     if ($Value instanceof Markup) {
                         $Output .= $Value->Html;
                     } elseif ($Value === null) {
-                        // null is rendered as empty text
+                        // Null is rendered as empty text.
                     } elseif (is_scalar($Value) || $Value instanceof \Stringable) {
                         $Output .= htmlspecialchars((string)$Value, ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML5, 'UTF-8', false);
                     } else {
@@ -40,9 +46,9 @@ final class Renderer
                     }
                     break;
                 case 'if':
-                    $Selected = $this->Evaluate($Instruction['expr'], $Context, $Filters)
+                    $Chosen = $this->Evaluate($Instruction['expr'], $Context, $Filters)
                         ? $Instruction['then'] : $Instruction['else'];
-                    $Output .= $this->Execute($Selected, $Context, $Filters, $Stack);
+                    $Output .= $this->Execute($Chosen, $Context, $Filters, $Stack, $BlockChains, $CurrentBlock, $BlockPosition);
                     break;
                 case 'for':
                     $Items = $this->Evaluate($Instruction['expr'], $Context, $Filters);
@@ -51,18 +57,38 @@ final class Renderer
                     }
                     $Count = 0;
                     foreach ($Items as $Item) {
-                        ++$Count;
-                        if (++$this->TotalIterations > $this->MaxIterations) { throw new TemplateException('Template iteration limit exceeded.'); }
+                        if (++$this->TotalIterations > $this->MaxIterations) {
+                            throw new TemplateException('Template iteration limit exceeded.');
+                        }
                         $Next = $Context;
                         $Next[$Instruction['var']] = $Item;
-                        $Next['loop'] = ['index' => $Count, 'index0' => $Count - 1, 'first' => $Count === 1];
-                        $Output .= $this->Execute($Instruction['body'], $Next, $Filters, $Stack);
+                        $Next['loop'] = ['index' => ++$Count, 'index0' => $Count - 1, 'first' => $Count === 1];
+                        $Output .= $this->Execute($Instruction['body'], $Next, $Filters, $Stack, $BlockChains, $CurrentBlock, $BlockPosition);
                     }
                     break;
                 case 'include':
                     $Name = $this->Evaluate($Instruction['expr'], $Context, $Filters);
                     if (!is_string($Name)) { throw new TemplateException('Include name must be a string.'); }
-                    $Output .= $this->Environment->RenderNested($Name, $Context, $Stack, $Filters);
+                    $Output .= $this->Environment->RenderNested($Name, $Context, $Stack, $Filters, $this);
+                    break;
+                case 'component':
+                    $Props = $Instruction['props'] === null ? [] : $this->Evaluate($Instruction['props'], $Context, $Filters);
+                    if (!is_array($Props)) { throw new TemplateException('Component props must be an associative array.'); }
+                    $Output .= $this->Environment->RenderNested($Instruction['name'], $Props, $Stack, $Filters, $this);
+                    break;
+                case 'block':
+                    $Name = $Instruction['name'];
+                    $Chain = $BlockChains[$Name] ?? [$Instruction['body']];
+                    $Output .= $this->Execute($Chain[0], $Context, $Filters, $Stack, $BlockChains, $Name, 0);
+                    break;
+                case 'parent':
+                    if ($CurrentBlock === null || !isset($BlockChains[$CurrentBlock][$BlockPosition + 1])) {
+                        throw new TemplateException('parent() requires a parent block implementation.');
+                    }
+                    $Output .= $this->Execute(
+                        $BlockChains[$CurrentBlock][$BlockPosition + 1], $Context, $Filters, $Stack,
+                        $BlockChains, $CurrentBlock, $BlockPosition + 1,
+                    );
                     break;
                 default:
                     throw new TemplateException('Unrecognized compiled instruction.');

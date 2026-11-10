@@ -159,4 +159,85 @@ final class OdysseyEngineTest extends TestCase
             $Loader->GetSource('../secrets');
         } finally { rmdir($Folder); }
     }
+
+    public function testInheritanceSupportsMultipleLevelsAndParentContent(): void
+    {
+        $Loader = new ArrayLoader([
+            'base' => '<h1>{% block title %}Base{% endblock %}</h1><main>{% block body %}original{% endblock %}</main>',
+            'middle' => '{% extends "base" %}{% block title %}Middle({{ parent() }}){% endblock %}',
+            'child' => '{% extends "middle" %}{% block title %}Child({{ parent() }}){% endblock %}'
+                . '{% block body %}Hello {{ name }}{% endblock %}',
+        ]);
+        self::assertSame('<h1>Child(Middle(Base))</h1><main>Hello &lt;test&gt;</main>',
+            (new Environment($Loader))->Render('child', ['name' => '<test>']));
+    }
+
+    public function testInheritanceRejectsCyclesAndOutputOutsideBlocks(): void
+    {
+        $Loader = new ArrayLoader([
+            'a' => '{% extends "b" %}{% block content %}A{% endblock %}',
+            'b' => '{% extends "a" %}{% block content %}B{% endblock %}',
+        ]);
+        try {
+            (new Environment($Loader))->Render('a');
+            self::fail('Expected cycle rejection.');
+        } catch (TemplateException $Error) {
+            self::assertStringContainsString('Cyclic', $Error->getMessage());
+        }
+        $this->expectException(SyntaxException::class);
+        (new Environment(new ArrayLoader()))->RenderString('{% extends "a" %}unexpected output');
+    }
+
+    public function testOnlyParentBlockMayInvokeParentFunction(): void
+    {
+        $this->expectException(SyntaxException::class);
+        (new Environment(new ArrayLoader()))->RenderString('{{ parent() }}');
+    }
+
+    public function testComponentsReceiveIsolatedProps(): void
+    {
+        $Loader = new ArrayLoader([
+            'card' => '<article>{{ title }}</article>',
+            'page' => '{% component "card" with props %}',
+            'private' => '{{ secret }}',
+            'leak' => '{% component "private" %}',
+        ]);
+        $Env = new Environment($Loader);
+        self::assertSame('<article>&lt;b&gt;</article>', $Env->Render('page', ['props' => ['title' => '<b>']]));
+        $this->expectException(TemplateException::class);
+        $Env->Render('leak', ['secret' => 'private']);
+    }
+
+    public function testPersistentJsonCacheInvalidatesAfterSourceChange(): void
+    {
+        $CacheDir = sys_get_temp_dir() . '/odyssey-cache-' . bin2hex(random_bytes(6));
+        $Cache = new \GalacticShrine\Odyssey\Cache\FilesystemCompilationCache($CacheDir);
+        $Loader = new ArrayLoader(['a' => 'Hi {{ name }}']);
+        try {
+            $First = new Environment($Loader, CompilationCache: $Cache);
+            self::assertSame('Hi Ada', $First->Render('a', ['name' => 'Ada']));
+            self::assertNotEmpty(glob($CacheDir . '/*.json'));
+            $Second = new Environment($Loader, CompilationCache: $Cache);
+            self::assertSame('Hi Max', $Second->Render('a', ['name' => 'Max']));
+            $Loader->Set('a', 'Hello {{ name }}');
+            self::assertSame('Hello Ada', $Second->Render('a', ['name' => 'Ada']));
+            $Second->ClearPersistentCache();
+            self::assertSame([], glob($CacheDir . '/*.json') ?: []);
+        } finally {
+            $Cache->Clear();
+            @rmdir($CacheDir);
+        }
+    }
+
+    public function testIncludeAndComponentsShareIterationBudget(): void
+    {
+        $Loader = new ArrayLoader([
+            'outer' => '{% for row in rows %}{% include "inner" %}{% endfor %}',
+            'inner' => '{% for item in items %}x{% endfor %}',
+        ]);
+        $this->expectException(TemplateException::class);
+        (new Environment($Loader, MaxLoopIterations: 3))->Render('outer', [
+            'rows' => [1, 2], 'items' => [1, 2],
+        ]);
+    }
 }
