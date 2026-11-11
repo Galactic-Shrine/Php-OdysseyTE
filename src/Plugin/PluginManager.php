@@ -1,41 +1,136 @@
 <?php
+
 declare(strict_types=1);
+
 namespace GalacticShrine\Odyssey\Plugin;
 
 use GalacticShrine\Odyssey\Exception\TemplateException;
 
-/** Registers trusted application-supplied filter closures; no downloads or PHP code loading. */
+/**
+ * Trusted callbacks only. Manifests are data, never executable plugin installers.
+ * State transitions are validated on a copy before any live flags change.
+ */
 final class PluginManager
 {
-    /** @var array<string,array{filters:array<string,\Closure>,enabled:bool}> */
+    /** @var array<string,array{manifest:PluginManifest,filters:array<string,\Closure>,enabled:bool,settings:array<string,mixed>}> */
     private array $Plugins = [];
 
-    /** @param array<string,\Closure> $Filters */
+    public function __construct(
+        private readonly ?string $PhpVersion = null,
+        private readonly string $OdysseyVersion = '0.1.0',
+    ) {}
+
+    /** Backward-compatible registration API from Odyssey alpha.1 and alpha.2.
+     * @param array<string,\Closure> $Filters */
     public function Register(string $Name, array $Filters, bool $Enabled = false): void
     {
-        if (!preg_match('/\A[a-z][a-z0-9_.-]*\z/D', $Name)) {
-            throw new \InvalidArgumentException('Invalid plugin identifier.');
-        }
-        if (isset($this->Plugins[$Name])) { throw new TemplateException('Plugin already registered: ' . $Name); }
-        foreach ($Filters as $Key => $Filter) {
-            if (!$Filter instanceof \Closure) { throw new \InvalidArgumentException('Plugin filters must be Closure instances.'); }
-            if (!is_string($Key) || !preg_match('/\A[a-z][a-z0-9_]*\z/D', $Key)) {
-                throw new \InvalidArgumentException('Invalid plugin filter name.');
-            }
-        }
-        $this->Plugins[$Name] = ['filters' => $Filters, 'enabled' => $Enabled];
+        $this->RegisterManifest(new PluginManifest($Name, '0.1.0'), $Filters, $Enabled);
     }
 
-    public function Enable(string $Name): void { $this->SetEnabled($Name, true); }
-    public function Disable(string $Name): void { $this->SetEnabled($Name, false); }
+    /** @param array<string,\Closure> $Filters */
+    public function RegisterManifest(PluginManifest $Manifest, array $Filters = [], bool $Enabled = false): void
+    {
+        if (isset($this->Plugins[$Manifest->Name])) {
+            throw new TemplateException('Plugin already registered: ' . $Manifest->Name);
+        }
+        if (!$Manifest->IsCompatible($this->PhpVersion, $this->OdysseyVersion)) {
+            throw new TemplateException('Incompatible plugin: ' . $Manifest->Name);
+        }
+        foreach ($Filters as $Name => $Filter) {
+            if (!is_string($Name) || preg_match('/\A[a-z][a-z0-9_]*\z/D', $Name) !== 1
+                || !$Filter instanceof \Closure) {
+                throw new \InvalidArgumentException('Plugin filters must be named Closure instances.');
+            }
+        }
+        $Name = $Manifest->Name;
+        $this->Plugins[$Name] = [
+            'manifest' => $Manifest,
+            'filters' => $Filters,
+            'enabled' => false,
+            'settings' => $Manifest->ValidateSettings([]),
+        ];
+        if ($Enabled) {
+            try { $this->Enable($Name); }
+            catch (\Throwable $Error) { unset($this->Plugins[$Name]); throw $Error; }
+        }
+    }
+
+    public function Manifest(string $Name): PluginManifest
+    {
+        return $this->Entry($Name)['manifest'];
+    }
+
+    public function Enable(string $Name): void { $this->EnableMany([$Name]); }
+
+    /** Dependencies are activated in topological order, with no partial mutation on error.
+     * @param list<string> $Names */
+    public function EnableMany(array $Names): void
+    {
+        $States = array_map(static fn (array $Item): bool => $Item['enabled'], $this->Plugins);
+        $Visiting = [];
+        $Visit = function (string $Name) use (&$Visit, &$States, &$Visiting): void {
+            $Entry = $this->Entry($Name);
+            if (($Visiting[$Name] ?? false) === true) {
+                throw new TemplateException('Cyclic plugin dependency: ' . $Name);
+            }
+            if ($States[$Name]) { return; }
+            $Visiting[$Name] = true;
+            foreach ($Entry['manifest']->Dependencies as $Dependency => $Constraint) {
+                $Dep = $this->Entry($Dependency);
+                if (!VersionConstraint::Satisfies($Dep['manifest']->Version, $Constraint)) {
+                    throw new TemplateException('Incompatible dependency: ' . $Dependency);
+                }
+                $Visit($Dependency);
+            }
+            unset($Visiting[$Name]);
+            $States[$Name] = true;
+        };
+        foreach ($Names as $Name) {
+            if (!is_string($Name)) { throw new \InvalidArgumentException('Invalid plugin identifier.'); }
+            $Visit($Name);
+        }
+        foreach ($States as $Name => $Enabled) { $this->Plugins[$Name]['enabled'] = $Enabled; }
+    }
+
+    /** A disabled dependency cannot strand enabled dependents. */
+    public function Disable(string $Name, bool $Cascade = false): void
+    {
+        $this->Entry($Name);
+        $Remove = [$Name => true];
+        do {
+            $Changed = false;
+            foreach ($this->Plugins as $Other => $Entry) {
+                if (!$Entry['enabled'] || isset($Remove[$Other])) { continue; }
+                foreach ($Entry['manifest']->Dependencies as $Dependency => $_) {
+                    if (isset($Remove[$Dependency])) {
+                        if (!$Cascade) { throw new TemplateException('Enabled dependent plugin: ' . $Other); }
+                        $Remove[$Other] = true;
+                        $Changed = true;
+                        break;
+                    }
+                }
+            }
+        } while ($Changed);
+        foreach ($Remove as $Target => $_) { $this->Plugins[$Target]['enabled'] = false; }
+    }
+
     public function IsEnabled(string $Name): bool { return $this->Plugins[$Name]['enabled'] ?? false; }
+
+    /** @param array<string,mixed> $Values */
+    public function Configure(string $Name, array $Values): void
+    {
+        $this->Plugins[$Name]['settings'] = $this->Manifest($Name)->ValidateSettings($Values);
+    }
+
+    /** @return array<string,mixed> */
+    public function Settings(string $Name): array { return $this->Entry($Name)['settings']; }
 
     /** @param list<string> $Names @return array<string,\Closure> */
     public function SelectedFilters(array $Names): array
     {
         $Resolved = [];
         foreach ($Names as $Name) {
-            if (!$this->IsEnabled($Name)) { continue; }
+            if (!is_string($Name) || !$this->IsEnabled($Name)) { continue; }
             foreach ($this->Plugins[$Name]['filters'] as $FilterName => $Callback) {
                 if (isset($Resolved[$FilterName])) {
                     throw new TemplateException('Conflicting plugin filter: ' . $FilterName);
@@ -46,24 +141,63 @@ final class PluginManager
         return $Resolved;
     }
 
-    /** @return list<array{name:string,enabled:bool,filters:list<string>}> */
+    /** @return array<string,array{enabled:bool,settings:array<string,mixed>}> */
+    public function ExportStates(): array
+    {
+        $States = [];
+        foreach ($this->Plugins as $Name => $Plugin) {
+            $States[$Name] = ['enabled' => $Plugin['enabled'], 'settings' => $Plugin['settings']];
+        }
+        ksort($States);
+        return $States;
+    }
+
+    /** Strict atomic import. An explicitly disabled dependency cannot be enabled implicitly.
+     * @param array<string,array{enabled:bool,settings:array<string,mixed>}> $States */
+    public function ImportStates(array $States): void
+    {
+        $Copy = clone $this;
+        foreach ($Copy->Plugins as $Name => $_) { $Copy->Plugins[$Name]['enabled'] = false; }
+        $Enabled = [];
+        foreach ($States as $Name => $State) {
+            if (!is_string($Name) || !is_array($State) || !is_bool($State['enabled'] ?? null)
+                || !is_array($State['settings'] ?? null)) {
+                throw new \InvalidArgumentException('Invalid persisted plugin state.');
+            }
+            $Copy->Configure($Name, $State['settings']);
+            if ($State['enabled']) { $Enabled[] = $Name; }
+        }
+        $Copy->EnableMany($Enabled);
+        foreach ($States as $Name => $State) {
+            if (!$State['enabled'] && $Copy->IsEnabled($Name)) {
+                throw new TemplateException('Persisted state disables a required plugin: ' . $Name);
+            }
+        }
+        $this->Plugins = $Copy->Plugins;
+    }
+
+    /** @return list<array{name:string,version:string,enabled:bool,filters:list<string>,dependencies:array<string,string>,settings:array<string,mixed>,settings_schema:array<string,array<string,mixed>>}> */
     public function Catalog(): array
     {
         $Items = [];
         foreach ($this->Plugins as $Name => $Plugin) {
             $Items[] = [
                 'name' => $Name,
+                'version' => $Plugin['manifest']->Version,
                 'enabled' => $Plugin['enabled'],
                 'filters' => array_keys($Plugin['filters']),
+                'dependencies' => $Plugin['manifest']->Dependencies,
+                'settings' => $Plugin['settings'],
+                'settings_schema' => $Plugin['manifest']->SettingsSchema,
             ];
         }
         usort($Items, static fn (array $A, array $B): int => strcmp($A['name'], $B['name']));
         return $Items;
     }
 
-    private function SetEnabled(string $Name, bool $Enabled): void
+    /** @return array{manifest:PluginManifest,filters:array<string,\Closure>,enabled:bool,settings:array<string,mixed>} */
+    private function Entry(string $Name): array
     {
-        if (!isset($this->Plugins[$Name])) { throw new TemplateException('Unknown plugin: ' . $Name); }
-        $this->Plugins[$Name]['enabled'] = $Enabled;
+        return $this->Plugins[$Name] ?? throw new TemplateException('Unknown plugin: ' . $Name);
     }
 }

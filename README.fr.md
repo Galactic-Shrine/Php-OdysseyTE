@@ -1,4 +1,4 @@
-# Galactic-Shrine Odyssey TE — 0.1.0-alpha.2
+# Galactic-Shrine Odyssey TE — 0.1.0-alpha.3
 
 **Odyssey Template Engine** est un moteur de templates PHP 8.4+ autonome, inspiré de l'ergonomie de Twig, mais **sans dépendance à `twig/twig`, `symfony/*` ni `ender/*`**. Il fournit son propre lexer, parser, compilateur d'instructions et interpréteur.
 
@@ -16,3 +16,9 @@ echo $Env->Render('home.odyssey', ['title' => 'Bienvenue']);
 ```
 
 Dans Ender, `ender/webapp` est la distribution qui l'installe par défaut. Pour le détail et les avertissements, voir `README.md` et, dans le workspace, `docs/WEBAPP-ODYSSEY.md`.
+
+## Nouveautes alpha.3
+
+Odyssey TE accepte des manifestes de plugins JSON strictement declaratifs avec contraintes PHP/Odyssey, versions, dependances et schemas simples de configuration (`string`, `integer`, `boolean`). Une activation enchaine les dependances compatibles sans mutation partielle en cas d'echec. Un plugin actif ne peut pas perdre une dependance, sauf desactivation en cascade demandee explicitement.
+
+`PluginUpdateInspector` analyse des versions proposees par une source de confiance, sans requete reseau ni installation. Pour enregistrer des filtres, l'application doit fournir des closures PHP de confiance : le JSON ne charge **jamais** du code. L'administration et le stockage JSON sont dans le package optionnel `galactic-shrine/odyssey-admin` ; les routes Ender sont dans `ender/odyssey-admin-bridge`.

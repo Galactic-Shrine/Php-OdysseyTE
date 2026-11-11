@@ -4,7 +4,7 @@
 
 Odyssey is an independently maintained template engine inspired by Twig's ergonomics. It **does not depend on Twig, Symfony or Ender**. Ender web applications install it by default through `ender/webapp` and `ender/odyssey-bridge`; CLI and API applications do not need it.
 
-## Alpha.2 scope
+## Alpha.3 scope (plus alpha.2 template features)
 
 - `{{ variable }}` autoescapes HTML by default; `{{ user.name }}` reads array elements or explicitly supplied public object properties.
 - `{% if condition %}...{% else %}...{% endif %}` with comparisons, `and`, `or`, `not`.
@@ -38,3 +38,22 @@ The Ender monorepo runs dedicated PHPUnit 13 tests for this standalone package. 
 ## Admin dashboard
 
 A separate optional library, `galactic-shrine/odyssey-admin`, provides a read-only catalog display and no automatically exposed endpoint. It is not a requirement of the engine.
+
+## Versioned plugin manifests (alpha.3)
+
+Trusted application code registers a `PluginManifest` and filter closures separately. This example registers **no dynamic PHP from JSON**:
+
+```php
+use GalacticShrine\Odyssey\Plugin\PluginManifest;
+
+$Manifest = PluginManifest::FromJson('{"name":"seo","version":"1.0.0","requires":{"php":"^8.4","odyssey":"^0.1"},"settings":{"prefix":{"type":"string","default":"GS"}}}');
+$Env->Plugins()->RegisterManifest($Manifest, ['seo_title' => static fn (string $Text): string => $Text]);
+$Env->Plugins()->Enable('seo');
+$Env->Plugins()->Configure('seo', ['prefix' => 'GS']);
+```
+
+`VersionConstraint` supports a conservative subset of Composer constraints: `*`, exact numeric versions, `^`, `~`, comparisons and comma-separated AND. OR and prereleases are not supported in alpha.3. A plugin that needs more advanced constraints must be assessed during its trusted installation/deployment process. Dependencies must be registered first; enabling a plugin activates registered compatible dependencies atomically, and disabling an active dependency is rejected unless cascading was explicitly requested.
+
+`PluginUpdateInspector` only analyzes trusted `PluginManifest` release metadata supplied by the host. It never accesses remote networks or installs upgrades. A later deployment workflow may integrate a signed catalog and a supervised Composer process outside of web requests.
+
+The core `galactic-shrine/odyssey` package still has **no Twig/Symfony/Ender runtime dependencies**.
