@@ -33,7 +33,7 @@ Values are HTML-escaped with `htmlspecialchars` by default. Do not use this esca
 
 ## Tests
 
-The Ender monorepo runs dedicated PHPUnit 13 tests for this standalone package. `composer.json` has no non-PHP runtime requirements.
+The separate Ender QualityAssurance project runs dedicated PHPUnit 13 tests for this standalone package. `composer.json` has no non-PHP runtime requirements.
 
 ## Admin dashboard
 

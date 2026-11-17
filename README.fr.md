@@ -15,7 +15,7 @@ $Env = new \GalacticShrine\Odyssey\Environment\Environment(
 echo $Env->Render('home.odyssey', ['title' => 'Bienvenue']);
 ```
 
-Dans Ender, `ender/webapp` est la distribution qui l'installe par défaut. Pour le détail et les avertissements, voir `README.md` et, dans le workspace, `docs/WEBAPP-ODYSSEY.md`.
+Dans Ender, `ender/webapp` est la distribution qui l'installe par défaut. Pour le détail et les avertissements, voir `README.md` et, dans le workspace, `../Php-Ender-Documentation/WEBAPP-ODYSSEY.md`.
 
 ## Nouveautes alpha.3
 
