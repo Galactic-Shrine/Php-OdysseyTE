@@ -1,59 +1,40 @@
-# Odyssey TE — Odyssey Template Engine
+<p align="center"><img src=".github/Images/OdysseyTE.png" width="420" alt="Odyssey Template Engine banner with gold lettering and a glowing orbit" /></p>
 
-**Standalone library:** `galactic-shrine/odyssey` · **Namespace:** `GalacticShrine\Odyssey\` · **PHP 8.4+**
+<h1 align="center"><img src=".github/Images/Favicon.png" width="36" height="36" align="middle" alt="Gold Odyssey TE emblem" /> Galactic Shrine Odyssey Template Engine</h1>
 
-Odyssey is an independently maintained template engine inspired by Twig's ergonomics. It **does not depend on Twig, Symfony or Ender**. Ender web applications install it by default through `ender/webapp` and `ender/odyssey-bridge`; CLI and API applications do not need it.
+<p align="center"><strong>Short name</strong> Odyssey TE<br />
+<strong>Acronym</strong> G.S.O.T.E.<br />
+<strong>Language</strong> PHP 8.4 minimum<br />
+<strong>Repository</strong> Php-OdysseyTE<br />
+<strong>Composer package</strong> galactic-shrine/odyssey</p>
 
-## Alpha.3 scope (plus alpha.2 template features)
+<p align="center"><strong>English</strong> | <a href="README.fr.md">Français</a></p>
 
-- `{{ variable }}` autoescapes HTML by default; `{{ user.name }}` reads array elements or explicitly supplied public object properties.
-- `{% if condition %}...{% else %}...{% endif %}` with comparisons, `and`, `or`, `not`.
-- `{% for item in items %}...{% endfor %}`, `loop.index`, bounded iteration.
-- `{% include "partial.odyssey" %}` with path traversal, symlink escape and include cycle protection.
-- `{% plugins ["example"] %}` selects **already registered and enabled** filters only. Disabled plugins are never activated by templates.
-- Standard filters: `upper`, `lower`, `length`, `default`, `escape`. Ender web wiring adds `trans` for `TextManager`.
-- Inheritance with `extends`, named blocks and dedicated `parent()`; isolated components via `{% component "card.odyssey" with props %}`.
-- Memory cache, plus optional persistent JSON-only compilation cache keyed to source hash.
+<p align="center">
+  <img src="https://img.shields.io/badge/Status-Alpha-805500?style=flat-square" alt="Status · Alpha" />
+  <a href="LICENSE.md"><img src="https://img.shields.io/badge/License-BSD--3--Clause-21604A?style=flat-square" alt="License · BSD-3-Clause" /></a>
+  <!-- ALL-CONTRIBUTORS-BADGE:START -->
+  <a href="#contributors"><img src="https://img.shields.io/badge/all_contributors-1-orange.svg?style=flat-square" alt="All Contributors" /></a>
+  <!-- ALL-CONTRIBUTORS-BADGE:END -->
+</p>
 
-### Standalone PHP example
+<p align="center">Odyssey TE is a standalone PHP template engine. It renders pages from reusable layouts and components, escapes HTML by default and lets applications choose which plugin filters a template can use. When a known plugin is unavailable, the rest of the page can still render. <strong>This project is in alpha and is not ready for production use.</strong></p>
 
-```php
-use GalacticShrine\Odyssey\Environment\Environment;
-use GalacticShrine\Odyssey\Loader\FilesystemLoader;
+<h2 align="center"><a name="contributors"></a>Contributors</h2>
 
-$Templates = new Environment(new FilesystemLoader(__DIR__ . '/templates'));
-echo $Templates->Render('home.odyssey', ['title' => 'Hello']);
-```
+<!-- ALL-CONTRIBUTORS-LIST:START -->
+<table align="center">
+  <tbody>
+    <tr>
+      <td align="center">
+        <a href="https://github.com/GsKizuna"><img src="https://avatars.githubusercontent.com/u/2974534?v=4&amp;s=80" width="80" alt=""/><br/><strong>GS Kizuna</strong></a><br/>
+        <a href="https://github.com/Galactic-Shrine/Php-OdysseyTE/commits?author=GsKizuna" title="Code">💻 Code</a>
+      </td>
+    </tr>
+  </tbody>
+</table>
+<!-- ALL-CONTRIBUTORS-LIST:END -->
 
-The API deliberately does **not** claim full Twig compatibility, macros, context-sensitive escaping, source compilation into PHP, a plugin marketplace or a sandbox for untrusted plugin code. All plugins/filters are trusted PHP callbacks. Only pass trusted data shapes to templates; never rely on a template engine as a security sandbox.
+<h2 align="center">License</h2>
 
-## Security
-
-Values are HTML-escaped with `htmlspecialchars` by default. Do not use this escaping directly in JavaScript, CSS, URL or attribute subcontexts without additional context-aware encoding. `Markup` is for explicitly trusted HTML only. Limits protect include recursion and loops but cannot fully protect against arbitrary resource-intensive trusted filters. The template loader confines includes to a canonical root.
-
-## Tests
-
-The separate Ender QualityAssurance project runs dedicated PHPUnit 13 tests for this standalone package. `composer.json` has no non-PHP runtime requirements.
-
-## Admin dashboard
-
-A separate optional library, `galactic-shrine/odyssey-admin`, provides a read-only catalog display and no automatically exposed endpoint. It is not a requirement of the engine.
-
-## Versioned plugin manifests (alpha.3)
-
-Trusted application code registers a `PluginManifest` and filter closures separately. This example registers **no dynamic PHP from JSON**:
-
-```php
-use GalacticShrine\Odyssey\Plugin\PluginManifest;
-
-$Manifest = PluginManifest::FromJson('{"name":"seo","version":"1.0.0","requires":{"php":"^8.4","odyssey":"^0.1"},"settings":{"prefix":{"type":"string","default":"GS"}}}');
-$Env->Plugins()->RegisterManifest($Manifest, ['seo_title' => static fn (string $Text): string => $Text]);
-$Env->Plugins()->Enable('seo');
-$Env->Plugins()->Configure('seo', ['prefix' => 'GS']);
-```
-
-`VersionConstraint` supports a conservative subset of Composer constraints: `*`, exact numeric versions, `^`, `~`, comparisons and comma-separated AND. OR and prereleases are not supported in alpha.3. A plugin that needs more advanced constraints must be assessed during its trusted installation/deployment process. Dependencies must be registered first; enabling a plugin activates registered compatible dependencies atomically, and disabling an active dependency is rejected unless cascading was explicitly requested.
-
-`PluginUpdateInspector` only analyzes trusted `PluginManifest` release metadata supplied by the host. It never accesses remote networks or installs upgrades. A later deployment workflow may integrate a signed catalog and a supervised Composer process outside of web requests.
-
-The core `galactic-shrine/odyssey` package still has **no Twig/Symfony/Ender runtime dependencies**.
+<p align="center"><a href="LICENSE.md">BSD-3-Clause</a> © 2026 ⋞Galactic-Shrine⋟</p>
