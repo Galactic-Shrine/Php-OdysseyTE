@@ -23,6 +23,21 @@ final class PluginManager {
     /** @var array<string,array{manifest:PluginManifest,filters:array<string,\Closure>,enabled:bool,settings:array<string,mixed>}> */
     private array $Plugins = [];
 
+    private array $Maintenance = [];
+    /** @var array<string,array<string,true>> */
+    private array $Removed = [];
+    /** @var array<string,array<string,\Closure>> */
+    private array $Bindings = [];
+
+    /**
+     * [EN] A cloned manager must check its own state when a filter runs.
+     * [FR] Un gestionnaire cloné doit vérifier son propre état à l’appel d’un filtre.
+     */
+    public function __clone(): void {
+
+        $this->Bindings = [];
+    }
+
     public function __construct(private readonly ?string $PhpVersion = null, private readonly string $OdysseyVersion = '0.1.0',) {
 
     }
@@ -41,7 +56,7 @@ final class PluginManager {
     /** @param array<string,\Closure> $Filters */
     public function RegisterManifest(PluginManifest $Manifest, array $Filters = [], bool $Enabled = false): void {
 
-        if (isset($this->Plugins[$Manifest->Name])) {
+        if (isset($this->Plugins[$Manifest->Name]) || isset($this->Removed[$Manifest->Name])) {
 
             throw new TemplateException('Plugin already registered: ' . $Manifest->Name);
         }
@@ -81,6 +96,42 @@ final class PluginManager {
         }
     }
 
+    /**
+     * [EN] Reserve former names without installing code or inventing a manifest.
+     * [FR] Réserve les anciens noms sans installer de code ni créer de faux manifeste.
+     * @param list<string> $Filters
+     */
+    public function DeclareRemoved(string $Name, array $Filters): void {
+
+        PluginManifest::CheckName($Name);
+        if (isset($this->Plugins[$Name]) || isset($this->Removed[$Name]) || $Filters === []) {
+            throw new \InvalidArgumentException('Expected an absent plugin with known filters.');
+        }
+        $Names = [];
+        foreach ($Filters as $Filter) {
+            if (!is_string($Filter) || preg_match('/\A[a-z][a-z0-9_]*\z/D', $Filter) !== 1 || isset($Names[$Filter])) {
+                throw new \InvalidArgumentException('Invalid former filter name.');
+            }
+            $Names[$Filter] = true;
+        }
+        $this->Removed[$Name] = $Names;
+    }
+
+    /**
+     * [EN] Leaving maintenance never enables code.
+     * [FR] La sortie de maintenance ne réactive aucun code.
+     */
+    public function SetMaintenance(string $Name, bool $Active = true): void {
+
+        $this->Entry($Name);
+        if ($Active) {
+            $this->Disable($Name);
+            $this->Maintenance[$Name] = true;
+        } else {
+            unset($this->Maintenance[$Name]);
+        }
+    }
+
     public function Manifest(string $Name): PluginManifest {
 
         return $this->Entry($Name)['manifest'];
@@ -104,6 +155,10 @@ final class PluginManager {
         $Visit = function (string $Name) use (&$Visit, &$States, &$Visiting): void {
 
             $Entry = $this->Entry($Name);
+
+            if (isset($this->Maintenance[$Name])) {
+                throw new TemplateException('Plugin in maintenance: ' . $Name);
+            }
 
             if (($Visiting[$Name] ?? false) === true) {
 
@@ -228,6 +283,37 @@ final class PluginManager {
         }
 
         return $Resolved;
+    }
+
+    /**
+     * @internal
+     * @return array<string,\Closure|PluginFallback>
+     */
+    public function TemplateFilters(array $Names): array {
+
+        $Resolved = [];
+        foreach ($Names as $Name) {
+            if (!is_string($Name)) { continue; }
+            $Filters = $this->Removed[$Name] ?? $this->Plugins[$Name]['filters'] ?? [];
+            foreach ($Filters as $Key => $Callback) {
+                if (isset($Resolved[$Key])) {
+                    throw new TemplateException('Conflicting plugin filter: ' . $Key);
+                }
+                $Resolved[$Key] = $this->Fallback($Name) ?? ($this->Bindings[$Name][$Key] ??=
+                    fn (mixed ...$Arguments): mixed => $this->Fallback($Name) ?? $Callback(...$Arguments));
+            }
+        }
+        return $Resolved;
+    }
+
+    private function Fallback(string $Name): ?PluginFallback {
+
+        return match (true) {
+            isset($this->Removed[$Name]) => PluginFallback::Removed,
+            isset($this->Maintenance[$Name]) => PluginFallback::Maintenance,
+            !$this->IsEnabled($Name) => PluginFallback::Disabled,
+            default => null,
+        };
     }
 
     /** @return array<string,array{enabled:bool,settings:array<string,mixed>}> */

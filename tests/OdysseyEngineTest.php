@@ -58,17 +58,15 @@ final class OdysseyEngineTest extends TestCase
             'unscoped' => '{{ title | badge }}',
         ]));
         $Env->Plugins()->Register('badge', ['badge' => static fn ($v): string => '[' . $v . ']']);
-        try {
-            $Env->Render('page', ['title' => 'A']);
-            self::fail('Disabled plugin filter was used.');
-        } catch (TemplateException $Error) {
-            self::assertStringContainsString('Unavailable filter', $Error->getMessage());
-        }
+        $Disabled = $Env->Render('page', ['title' => 'A']);
+        self::assertStringContainsString('Cette fonctionnalité est désactivée.', $Disabled);
+        self::assertStringNotContainsString('[A]', $Disabled);
         $Env->Plugins()->Enable('badge');
         self::assertSame('[A]', $Env->Render('page', ['title' => 'A']));
         $Env->Plugins()->Disable('badge');
+        self::assertSame($Disabled, $Env->Render('page', ['title' => 'A']));
         $this->expectException(TemplateException::class);
-        $Env->Render('page', ['title' => 'A']);
+        $Env->Render('unscoped', ['title' => 'A']);
     }
 
     public function testPluginRequirementsFlowToIncludedTemplatesOnly(): void

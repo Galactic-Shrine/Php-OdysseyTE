@@ -117,7 +117,9 @@ final class PluginLifecycleTest extends TestCase
         $Environment->Plugins()->Enable('badge');
         self::assertSame('***Ada***', $Environment->Render('page', ['name' => 'Ada']));
         $Environment->Plugins()->Disable('badge');
-        $this->expectException(TemplateException::class);
-        $Environment->Render('page', ['name' => 'Ada']);
+        self::assertSame([], $Environment->Plugins()->SelectedFilters(['badge']));
+        $Notice = $Environment->Render('page', ['name' => 'Ada']);
+        self::assertStringContainsString('Cette fonctionnalité est désactivée.', $Notice);
+        self::assertStringNotContainsString('Ada', $Notice);
     }
 }

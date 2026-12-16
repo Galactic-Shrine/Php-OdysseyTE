@@ -12,6 +12,7 @@ namespace GalacticShrine\Odyssey\Runtime;
 use GalacticShrine\Odyssey\Environment\Environment;
 use GalacticShrine\Odyssey\Exception\TemplateException;
 use GalacticShrine\Odyssey\Expression\ExpressionEvaluator;
+use GalacticShrine\Odyssey\Plugin\PluginFallback;
 
 /** 
  * Interpreter for safe instructions; does not execute PHP from a template.
@@ -21,15 +22,17 @@ use GalacticShrine\Odyssey\Expression\ExpressionEvaluator;
 final class Renderer {
 
     private int $TotalIterations = 0;
+    private readonly HtmlOutputContext $Html;
 
     public function __construct(private readonly Environment $Environment, private readonly bool $StrictVariables, private readonly int $MaxIterations,) {
 
+        $this->Html = new HtmlOutputContext();
     }
 
     /**
      * @param list<array<string,mixed>> $Instructions
      * @param array<string,mixed> $Context
-     * @param array<string,\Closure> $Filters
+     * @param array<string,\Closure|PluginFallback> $Filters
      * @param list<string> $Stack
      * @param array<string,list<list<array<string,mixed>>>> $BlockChains
      */
@@ -44,15 +47,17 @@ final class Renderer {
 
                 case 'text':
 
+                    $this->Html->Append($Instruction['value']);
                     $Output .= $Instruction['value'];
                     break;
 
                 case 'output':
 
-                    $Value = $this->Evaluate($Instruction['expr'], $Context, $Filters);
+                    $Value = $this->Evaluate($Instruction, $Context, $Filters);
 
                     if ($Value instanceof Markup) {
 
+                        $this->Html->Append($Value->Html);
                         $Output .= $Value->Html;
                     } elseif ($Value === null) {
 
@@ -60,12 +65,14 @@ final class Renderer {
                         // Null est rendu comme texte vide.
                     } elseif (is_scalar($Value) || $Value instanceof \Stringable) {
 
-                        $Output .= htmlspecialchars(
+                        $Escaped = htmlspecialchars(
                             string: (string)$Value, 
                             flags: ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML5, 
                             encoding: 'UTF-8', 
                             double_encode: false
                         );
+                        $this->Html->Append($Escaped);
+                        $Output .= $Escaped;
                     } else {
 
                         throw new TemplateException('Cannot render non-scalar output; choose a field or filter.');
@@ -74,11 +81,8 @@ final class Renderer {
 
                 case 'if':
 
-                    $Chosen = $this->Evaluate(
-                        Expression: $Instruction['expr'], 
-                        Context: $Context, 
-                        Filters: $Filters
-                    ) ? $Instruction['then'] : $Instruction['else'];
+                    $Chosen = $this->Evaluate($Instruction, $Context, $Filters)
+                        ? $Instruction['then'] : $Instruction['else'];
                     $Output .= $this->Execute(
                         Instructions: $Chosen, 
                         Context: $Context, 
@@ -92,7 +96,8 @@ final class Renderer {
 
                 case 'for':
 
-                    $Items = $this->Evaluate($Instruction['expr'], $Context, $Filters);
+                    $Items = $this->Evaluate($Instruction, $Context, $Filters);
+                    if ($Items instanceof PluginFallback) { break; }
 
                     if (!is_array($Items) && !$Items instanceof \Traversable) {
 
@@ -125,7 +130,8 @@ final class Renderer {
 
                 case 'include':
 
-                    $Name = $this->Evaluate($Instruction['expr'], $Context, $Filters);
+                    $Name = $this->Evaluate($Instruction, $Context, $Filters);
+                    if ($Name instanceof PluginFallback) { break; }
 
                     if (!is_string($Name)) {
                         
@@ -136,7 +142,8 @@ final class Renderer {
 
                 case 'component':
 
-                    $Props = $Instruction['props'] === null ? [] : $this->Evaluate($Instruction['props'], $Context, $Filters);
+                    $Props = $Instruction['props'] === null ? [] : $this->Evaluate($Instruction, $Context, $Filters);
+                    if ($Props instanceof PluginFallback) { break; }
 
                     if (!is_array($Props)) {
                         
@@ -183,9 +190,18 @@ final class Renderer {
         return $Output;
     }
 
-    /** @param array<string,mixed> $Context @param array<string,\Closure> $Filters */
-    private function Evaluate(string $Expression, array $Context, array $Filters): mixed {
+    private function Evaluate(array $Instruction, array $Context, array $Filters): mixed {
 
-        return (new ExpressionEvaluator())->Evaluate($Expression, $Context, $Filters, $this->StrictVariables);
+        $Evaluator = new ExpressionEvaluator();
+        $Value = $Evaluator->Evaluate($Instruction['expr'] ?? $Instruction['props'], $Context, $Filters, $this->StrictVariables);
+        $Reason = $Evaluator->Unavailable;
+        if ($Reason === null) { return $Value; }
+        if ($Instruction['op'] === 'if') { return false; }
+        if ($Instruction['op'] !== 'output') { return $Reason; }
+        if (!$Evaluator->Direct || !$this->Html->CanDisplay()) { return null; }
+
+        $Message = htmlspecialchars($this->Environment->PluginMessage($Reason), ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML5, 'UTF-8');
+        return new Markup('<span class="odyssey-plugin-notice" role="status"><span aria-hidden="true">ⓘ</span> '
+            . $Message . '</span>');
     }
 }

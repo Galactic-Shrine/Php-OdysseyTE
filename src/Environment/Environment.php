@@ -15,6 +15,7 @@ use GalacticShrine\Odyssey\Compiler\CompiledTemplate;
 use GalacticShrine\Odyssey\Exception\TemplateException;
 use GalacticShrine\Odyssey\Loader\LoaderInterface;
 use GalacticShrine\Odyssey\Plugin\PluginManager;
+use GalacticShrine\Odyssey\Plugin\PluginFallback;
 use GalacticShrine\Odyssey\Runtime\Markup;
 use GalacticShrine\Odyssey\Runtime\Renderer;
 
@@ -37,6 +38,7 @@ final class Environment {
     public function __construct(
         private readonly LoaderInterface $Loader, private readonly bool $StrictVariables = true, private readonly int $MaxIncludeDepth = 20,
         private readonly int $MaxLoopIterations = 10000, ?PluginManager $Plugins = null, private readonly ?CompilationCacheInterface $CompilationCache = null,
+        private readonly ?\Closure $PluginMessage = null,
     ) {
 
         if ($MaxIncludeDepth < 1 || $MaxLoopIterations < 1) {
@@ -69,6 +71,12 @@ final class Environment {
         $this->Filters[$Name] = $Filter;
     }
 
+    /** @internal The host localizes plain text only. */
+    public function PluginMessage(PluginFallback $Reason): string {
+
+        return $this->PluginMessage === null ? $Reason->Message() : ($this->PluginMessage)($Reason);
+    }
+
     /** @param array<string,mixed> $Context */
     public function Render(string $Name, array $Context = []): string {
 
@@ -88,7 +96,7 @@ final class Environment {
      * @internal Included templates share the renderer/iteration budget with their caller.
      * @param array<string,mixed> $Context 
      * @param list<string> $Stack
-     * @param array<string,\Closure> $ParentFilters
+     * @param array<string,\Closure|PluginFallback> $ParentFilters
      */
     public function RenderNested(string $Name, array $Context, array $Stack, array $ParentFilters, ?Renderer $Runner = null): string {
 
@@ -109,7 +117,7 @@ final class Environment {
     /** 
      * @param array<string,mixed> $Context 
      * @param list<string> $Stack
-     * @param array<string,\Closure> $ParentFilters
+     * @param array<string,\Closure|PluginFallback> $ParentFilters
      * */
     private function RenderCompiled(
         CompiledTemplate $Compiled, array $Context, array $Stack, array $ParentFilters, Renderer $Runner,
@@ -188,14 +196,14 @@ final class Environment {
 
     /** 
      * @param list<string> $Names 
-     * @param array<string,\Closure> $Parent
-     * @return array<string,\Closure> 
+     * @param array<string,\Closure|PluginFallback> $Parent
+     * @return array<string,\Closure|PluginFallback>
      */
     private function BuildFilters(array $Names, array $Parent): array {
 
         $Filters = [...$this->Filters, ...$Parent];
 
-        foreach ($this->Plugins->SelectedFilters($Names) as $Name => $Filter) {
+        foreach ($this->Plugins->TemplateFilters($Names) as $Name => $Filter) {
 
             if (isset($Filters[$Name]) && $Filters[$Name] !== $Filter) {
 

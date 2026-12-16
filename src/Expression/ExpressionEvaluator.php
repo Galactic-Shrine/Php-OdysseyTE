@@ -11,6 +11,7 @@ namespace GalacticShrine\Odyssey\Expression;
 
 use GalacticShrine\Odyssey\Exception\SyntaxException;
 use GalacticShrine\Odyssey\Exception\TemplateException;
+use GalacticShrine\Odyssey\Plugin\PluginFallback;
 
 /** 
  * Restricted expression evaluator. No eval, function calls, reflection or arbitrary PHP methods.
@@ -27,15 +28,20 @@ final class ExpressionEvaluator {
     /** @var array<string,mixed> */
     private array $Context = [];
 
-    /** @var array<string,\Closure> */
+    /** @var array<string,\Closure|PluginFallback> */
     private array $Filters = [];
+
+    public private(set) ?PluginFallback $Unavailable = null;
+    public private(set) bool $Direct = false;
 
     /** 
      * @param array<string,mixed> $Context 
-     * @param array<string,\Closure> $Filters
+     * @param array<string,\Closure|PluginFallback> $Filters
      */
     public function Evaluate(string $Expression, array $Context, array $Filters, bool $StrictVariables): mixed {
 
+        $this->Unavailable = null;
+        $this->Direct = false;
         $this->Tokens = $this->Tokenize($Expression);
         $this->Position = 0;
         $this->Context = $Context;
@@ -48,6 +54,10 @@ final class ExpressionEvaluator {
             throw new SyntaxException('Unexpected expression token: ' . $this->Tokens[$this->Position]['value']);
         }
 
+        if ($Result instanceof PluginFallback) {
+            $this->Unavailable = $Result;
+            return null;
+        }
         return $Result;
     }
 
@@ -184,7 +194,8 @@ final class ExpressionEvaluator {
 
         while ($this->Match('or')) {
 
-            $Other = $this->ParseAnd(); $Value = (bool)$Value || (bool)$Other;
+            $Other = $this->ParseAnd();
+            $Value = self::Neutral($Value) || self::Neutral($Other);
         }
 
         return $Value;
@@ -196,7 +207,8 @@ final class ExpressionEvaluator {
 
         while ($this->Match('and')) {
 
-            $Other = $this->ParseNot(); $Value = (bool)$Value && (bool)$Other;
+            $Other = $this->ParseNot();
+            $Value = self::Neutral($Value) && self::Neutral($Other);
         }
 
         return $Value;
@@ -206,7 +218,7 @@ final class ExpressionEvaluator {
 
         if ($this->Match('not')) {
 
-            return !(bool)$this->ParseNot();
+            return !self::Neutral($this->ParseNot());
         }
 
         return $this->ParseCompare();
@@ -219,7 +231,8 @@ final class ExpressionEvaluator {
         while (in_array($this->Tokens[$this->Position]['value'] ?? null, ['==','!=','>','<','>=','<='], true)) {
 
             $Operator = $this->Tokens[$this->Position++]['value'];
-            $Right = $this->ParseFilter();
+            $Value = self::Neutral($Value);
+            $Right = self::Neutral($this->ParseFilter());
 
             $Value = match ($Operator) {
 
@@ -235,8 +248,14 @@ final class ExpressionEvaluator {
         return $Value;
     }
 
+    private static function Neutral(mixed $Value): mixed {
+
+        return $Value instanceof PluginFallback ? null : $Value;
+    }
+
     private function ParseFilter(): mixed {
 
+        $Start = $this->Position;
         $Value = $this->ParsePrimary();
 
         while ($this->Match('|')) {
@@ -258,7 +277,23 @@ final class ExpressionEvaluator {
                 }
             }
 
-            $Value = $Filter($Value, ...$Args);
+            if ($Filter instanceof PluginFallback) {
+                $Value = $Filter;
+            } elseif ($Value instanceof PluginFallback && $Filter !== ($this->Filters['default'] ?? null)) {
+                // Never pass an internal reason or a fabricated value into a typed callback.
+                continue;
+            } else {
+                foreach ($Args as $Argument) {
+                    if ($Argument instanceof PluginFallback) {
+                        $Value = $Argument;
+                        continue 2;
+                    }
+                }
+                $Value = $Filter(self::Neutral($Value), ...$Args);
+            }
+            if ($Value instanceof PluginFallback && $Start === 0 && !isset($this->Tokens[$this->Position])) {
+                $this->Direct = true;
+            }
         }
 
         return $Value;
