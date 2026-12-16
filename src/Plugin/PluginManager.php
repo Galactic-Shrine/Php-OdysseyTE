@@ -20,7 +20,7 @@ use GalacticShrine\Odyssey\Exception\TemplateException;
  */
 final class PluginManager {
 
-    /** @var array<string,array{manifest:PluginManifest,filters:array<string,\Closure>,enabled:bool,settings:array<string,mixed>}> */
+    /** @var array<string,array{manifest:PluginManifest,filters:array<string,\Closure>,enabled:bool,maintenance?:bool,settings:array<string,mixed>}> */
     private array $Plugins = [];
 
     private array $Maintenance = [];
@@ -137,6 +137,24 @@ final class PluginManager {
         return $this->Entry($Name)['manifest'];
     }
 
+    /**
+     * [EN] Maintenance remains active while either the host or the stored state requires it.
+     * [FR] La maintenance reste active tant que l’hôte ou l’état enregistré l’impose.
+     */
+    public function IsInMaintenance(string $Name): bool {
+
+        return isset($this->Maintenance[$Name]) || ($this->Plugins[$Name]['maintenance'] ?? false);
+    }
+
+    /**
+     * [EN] Identifies only former references explicitly declared by the host.
+     * [FR] Identifie uniquement les anciennes références déclarées par l’hôte.
+     */
+    public function IsRemoved(string $Name): bool {
+
+        return isset($this->Removed[$Name]);
+    }
+
     public function Enable(string $Name): void {
         
         $this->EnableMany([$Name]);
@@ -156,7 +174,7 @@ final class PluginManager {
 
             $Entry = $this->Entry($Name);
 
-            if (isset($this->Maintenance[$Name])) {
+            if ($this->IsInMaintenance($Name)) {
                 throw new TemplateException('Plugin in maintenance: ' . $Name);
             }
 
@@ -310,13 +328,18 @@ final class PluginManager {
 
         return match (true) {
             isset($this->Removed[$Name]) => PluginFallback::Removed,
-            isset($this->Maintenance[$Name]) => PluginFallback::Maintenance,
+            $this->IsInMaintenance($Name) => PluginFallback::Maintenance,
             !$this->IsEnabled($Name) => PluginFallback::Disabled,
             default => null,
         };
     }
 
-    /** @return array<string,array{enabled:bool,settings:array<string,mixed>}> */
+    /**
+     * [EN] Exports installed plugins and administrative maintenance flags, excluding host locks.
+     * [FR] Exporte les plugins installés et leur maintenance administrative, hors verrous de l’hôte.
+     *
+     * @return array<string,array{enabled:bool,maintenance?:bool,settings:array<string,mixed>}>
+     */
     public function ExportStates(): array {
 
         $States = [];
@@ -324,6 +347,9 @@ final class PluginManager {
         foreach ($this->Plugins as $Name => $Plugin) {
 
             $States[$Name] = ['enabled' => $Plugin['enabled'], 'settings' => $Plugin['settings']];
+            if ($Plugin['maintenance'] ?? false) {
+                $States[$Name]['maintenance'] = true;
+            }
         }
 
         ksort($States);
@@ -331,11 +357,11 @@ final class PluginManager {
         return $States;
     }
 
-    /** 
-     * Strict atomic import. An explicitly disabled dependency cannot be enabled implicitly.
-     * 
-     * Importation atomique stricte. Une dépendance explicitement désactivée ne peut pas être activée implicitement.
-     * @param array<string,array{enabled:bool,settings:array<string,mixed>}> $States
+    /**
+     * [EN] Imports atomically without enabling a disabled dependency or lifting a host lock.
+     * [FR] Importe les états en bloc sans activer de dépendance désactivée ni lever un verrou de l’hôte.
+     *
+     * @param array<string,array{enabled:bool,maintenance?:bool,settings:array<string,mixed>}> $States
      */
     public function ImportStates(array $States): void {
 
@@ -357,6 +383,11 @@ final class PluginManager {
             }
 
             $Copy->Configure($Name, $State['settings']);
+            if (array_key_exists('maintenance', $State) && (!is_bool($State['maintenance'])
+                || ($State['maintenance'] && $State['enabled']))) {
+                throw new \InvalidArgumentException('Invalid plugin maintenance state.');
+            }
+            $Copy->Plugins[$Name]['maintenance'] = $State['maintenance'] ?? false;
 
             if ($State['enabled']) {
                 
@@ -400,7 +431,7 @@ final class PluginManager {
         return $Items;
     }
 
-    /** @return array{manifest:PluginManifest,filters:array<string,\Closure>,enabled:bool,settings:array<string,mixed>} */
+    /** @return array{manifest:PluginManifest,filters:array<string,\Closure>,enabled:bool,maintenance?:bool,settings:array<string,mixed>} */
     private function Entry(string $Name): array {
         
         return $this->Plugins[$Name] ?? throw new TemplateException('Unknown plugin: ' . $Name);
