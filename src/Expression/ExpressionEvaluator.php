@@ -12,6 +12,7 @@ namespace GalacticShrine\Odyssey\Expression;
 use GalacticShrine\Odyssey\Exception\SyntaxException;
 use GalacticShrine\Odyssey\Exception\TemplateException;
 use GalacticShrine\Odyssey\Plugin\PluginFallback;
+use GalacticShrine\Odyssey\Runtime\FilterNames;
 
 /** 
  * Restricted expression evaluator. No eval, function calls, reflection or arbitrary PHP methods.
@@ -45,7 +46,10 @@ final class ExpressionEvaluator {
         $this->Tokens = $this->Tokenize($Expression);
         $this->Position = 0;
         $this->Context = $Context;
-        $this->Filters = $Filters;
+        $this->Filters = [];
+        foreach (FilterNames::Index(array_keys($Filters), []) as $Key => $Entry) {
+            $this->Filters[$Key] = $Filters[$Entry['primary']];
+        }
         $this->Strict = $StrictVariables;
         $Result = $this->ParseOr();
 
@@ -261,7 +265,7 @@ final class ExpressionEvaluator {
         while ($this->Match('|')) {
 
             $Name = $this->ExpectIdentifier();
-            $Filter = $this->Filters[$Name] ?? throw new TemplateException('Unavailable filter: ' . $Name);
+            $Filter = $this->Filters[FilterNames::Key($Name)] ?? throw new TemplateException('Unavailable filter: ' . $Name);
             $Args = [];
 
             if ($this->Match('(')) {

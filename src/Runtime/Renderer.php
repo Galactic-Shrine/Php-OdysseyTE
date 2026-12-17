@@ -55,6 +55,9 @@ final class Renderer {
 
                     $Value = $this->Evaluate($Instruction, $Context, $Filters);
 
+                    if ($Value instanceof FormattedText) {
+                        $Value = $this->Html->CanDisplay() ? new Markup($Value->Html()) : null;
+                    }
                     if ($Value instanceof Markup) {
 
                         $this->Html->Append($Value->Html);

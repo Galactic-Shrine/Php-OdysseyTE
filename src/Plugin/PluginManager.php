@@ -10,6 +10,7 @@
 namespace GalacticShrine\Odyssey\Plugin;
 
 use GalacticShrine\Odyssey\Exception\TemplateException;
+use GalacticShrine\Odyssey\Runtime\FilterNames;
 
 /**
  * Trusted callbacks only. Manifests are data, never executable plugin installers.
@@ -23,38 +24,63 @@ final class PluginManager {
     /** @var array<string,array{manifest:PluginManifest,filters:array<string,\Closure>,enabled:bool,maintenance?:bool,settings:array<string,mixed>}> */
     private array $Plugins = [];
 
+    /** @var array<string,array{label:string,primary:string,plugin:string}> */
+    private array $FilterIndex = [];
+    /** @var \WeakMap<object,array<string,true>> Names only, never retain a host or its callbacks. */
+    private \WeakMap $Hosts;
     private array $Maintenance = [];
-    /** @var array<string,array<string,true>> */
     private array $Removed = [];
-    /** @var array<string,array<string,\Closure>> */
-    private array $Bindings = [];
-
-    /**
-     * [EN] A cloned manager must check its own state when a filter runs.
-     * [FR] Un gestionnaire cloné doit vérifier son propre état à l’appel d’un filtre.
-     */
-    public function __clone(): void {
-
-        $this->Bindings = [];
-    }
 
     public function __construct(private readonly ?string $PhpVersion = null, private readonly string $OdysseyVersion = '0.1.0',) {
 
+        $this->Hosts = new \WeakMap();
+    }
+
+    /** @internal Each environment has its own global filters but may share this manager. */
+    public function ReserveFilters(object $Host, array $Keys): void {
+
+        $Names = array_fill_keys($Keys, true);
+        if (array_intersect_key($Names, $this->FilterIndex)) {
+            throw new \InvalidArgumentException('A global filter conflicts with a plugin filter.');
+        }
+        $this->Hosts[$Host] = $Names;
+    }
+
+    private function PrepareFilters(string $Plugin, array $Names, array $Aliases): array {
+
+        $Index = FilterNames::Index($Names, $Aliases);
+        $Native = FilterNames::Index(array_keys(FilterNames::NATIVE_ALIASES), FilterNames::NATIVE_ALIASES);
+        if (array_intersect_key($Index, $Native)) {
+            throw new \InvalidArgumentException('A plugin filter conflicts with a native filter.');
+        }
+        if (array_intersect_key($Index, $this->FilterIndex)) {
+            throw new \InvalidArgumentException('Duplicate plugin filter or alias.');
+        }
+        foreach ($this->Hosts as $Reserved) {
+            if (array_intersect_key($Index, $Reserved)) {
+                throw new \InvalidArgumentException('Plugin filter conflicts with a global filter.');
+            }
+        }
+        return array_map(static fn (array $Entry): array => $Entry + ['plugin' => $Plugin], $Index);
     }
 
     /** 
      * Backward-compatible registration API from Odyssey alpha.1 and alpha.2.
      * 
      * API d'enregistrement compatible avec les versions alpha.1 et alpha.2 d'Odyssey.
-     * @param array<string,\Closure> $Filters 
+     * @param array<string,\Closure> $Filters
+     * @param array<string,list<string>> $Aliases
      */
-    public function Register(string $Name, array $Filters, bool $Enabled = false): void {
+    public function Register(string $Name, array $Filters, bool $Enabled = false, array $Aliases = []): void {
 
-        $this->RegisterManifest(new PluginManifest($Name, '0.1.0'), $Filters, $Enabled);
+        $this->RegisterManifest(new PluginManifest($Name, '0.1.0'), $Filters, $Enabled, $Aliases);
     }
 
-    /** @param array<string,\Closure> $Filters */
-    public function RegisterManifest(PluginManifest $Manifest, array $Filters = [], bool $Enabled = false): void {
+    /**
+     * @param array<string,\Closure> $Filters
+     * @param array<string,list<string>> $Aliases
+     */
+    public function RegisterManifest(PluginManifest $Manifest, array $Filters = [], bool $Enabled = false, array $Aliases = []): void {
 
         if (isset($this->Plugins[$Manifest->Name]) || isset($this->Removed[$Manifest->Name])) {
 
@@ -68,13 +94,14 @@ final class PluginManager {
 
         foreach ($Filters as $Name => $Filter) {
 
-            if (!is_string($Name) || preg_match('/\A[a-z][a-z0-9_]*\z/D', $Name) !== 1 || !$Filter instanceof \Closure) {
+            if (!is_string($Name) || !$Filter instanceof \Closure) {
 
                 throw new \InvalidArgumentException('Plugin filters must be named Closure instances.');
             }
         }
 
         $Name = $Manifest->Name;
+        $Index = $this->PrepareFilters($Name, array_keys($Filters), $Aliases);
         $this->Plugins[$Name] = [
             'manifest' => $Manifest,
             'filters' => $Filters,
@@ -94,27 +121,24 @@ final class PluginManager {
                 throw $Error;
             }
         }
+        $this->FilterIndex += $Index;
     }
 
     /**
      * [EN] Reserve former names without installing code or inventing a manifest.
      * [FR] Réserve les anciens noms sans installer de code ni créer de faux manifeste.
      * @param list<string> $Filters
+     * @param array<string,list<string>> $Aliases
      */
-    public function DeclareRemoved(string $Name, array $Filters): void {
+    public function DeclareRemoved(string $Name, array $Filters, array $Aliases = []): void {
 
         PluginManifest::CheckName($Name);
         if (isset($this->Plugins[$Name]) || isset($this->Removed[$Name]) || $Filters === []) {
             throw new \InvalidArgumentException('Expected an absent plugin with known filters.');
         }
-        $Names = [];
-        foreach ($Filters as $Filter) {
-            if (!is_string($Filter) || preg_match('/\A[a-z][a-z0-9_]*\z/D', $Filter) !== 1 || isset($Names[$Filter])) {
-                throw new \InvalidArgumentException('Invalid former filter name.');
-            }
-            $Names[$Filter] = true;
-        }
-        $this->Removed[$Name] = $Names;
+        $Index = $this->PrepareFilters($Name, $Filters, $Aliases);
+        $this->Removed[$Name] = true;
+        $this->FilterIndex += $Index;
     }
 
     /**
@@ -289,14 +313,16 @@ final class PluginManager {
 
             if (!is_string($Name) || !$this->IsEnabled($Name)) { continue; }
 
-            foreach ($this->Plugins[$Name]['filters'] as $FilterName => $Callback) {
+            foreach ($this->FilterIndex as $Binding) {
+                if ($Binding['plugin'] !== $Name) { continue; }
+                $FilterName = $Binding['label'];
 
                 if (isset($Resolved[$FilterName])) {
 
                     throw new TemplateException('Conflicting plugin filter: ' . $FilterName);
                 }
 
-                $Resolved[$FilterName] = $Callback;
+                $Resolved[$FilterName] = $this->Plugins[$Name]['filters'][$Binding['primary']];
             }
         }
 
@@ -309,17 +335,16 @@ final class PluginManager {
      */
     public function TemplateFilters(array $Names): array {
 
+        $Selected = array_fill_keys($Names, true);
         $Resolved = [];
-        foreach ($Names as $Name) {
-            if (!is_string($Name)) { continue; }
-            $Filters = $this->Removed[$Name] ?? $this->Plugins[$Name]['filters'] ?? [];
-            foreach ($Filters as $Key => $Callback) {
-                if (isset($Resolved[$Key])) {
-                    throw new TemplateException('Conflicting plugin filter: ' . $Key);
-                }
-                $Resolved[$Key] = $this->Fallback($Name) ?? ($this->Bindings[$Name][$Key] ??=
-                    fn (mixed ...$Arguments): mixed => $this->Fallback($Name) ?? $Callback(...$Arguments));
-            }
+        $Bindings = [];
+        foreach ($this->FilterIndex as $Key => $Binding) {
+            $Name = $Binding['plugin'];
+            if (!isset($Selected[$Name])) { continue; }
+            $Primary = $Binding['primary'];
+            // Recheck at invocation: an earlier trusted filter may have disabled this plugin.
+            $Resolved[$Key] = $Bindings[$Name][$Primary] ??= $this->Fallback($Name) ?? fn (mixed ...$Arguments): mixed =>
+                $this->Fallback($Name) ?? ($this->Plugins[$Name]['filters'][$Primary])(...$Arguments);
         }
         return $Resolved;
     }
